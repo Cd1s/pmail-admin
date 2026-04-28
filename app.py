@@ -1,15 +1,38 @@
 import os
-from flask import Flask, request, session, redirect, url_for, render_template_string
+from flask import Flask, request, session, redirect, url_for, render_template_string, abort
 import sqlite3, hashlib, secrets
 from functools import wraps
 
 app = Flask(__name__)
-app.secret_key = os.environ.get('SECRET_KEY', secrets.token_hex(32))
+app.secret_key = os.environ.get('SECRET_KEY')
+if not app.secret_key:
+    raise RuntimeError('SECRET_KEY environment variable is required')
+app.config.update(
+    SESSION_COOKIE_HTTPONLY=True,
+    SESSION_COOKIE_SAMESITE='Lax',
+    SESSION_COOKIE_SECURE=os.environ.get('SESSION_COOKIE_SECURE', '1') != '0',
+)
 DB_PATH = os.environ.get('PMAIL_DB_PATH', '/opt/pmail/data/pmail.db')
 MAIL_DOMAIN = os.environ.get('MAIL_DOMAIN', 'ifrr.de')
 
+CSRF_SESSION_KEY = '_csrf_token'
+
 def get_db():
     return sqlite3.connect(DB_PATH)
+
+def csrf_token():
+    token = session.get(CSRF_SESSION_KEY)
+    if not token:
+        token = secrets.token_urlsafe(32)
+        session[CSRF_SESSION_KEY] = token
+    return token
+
+app.jinja_env.globals['csrf_token'] = csrf_token
+
+def validate_csrf():
+    token = session.get(CSRF_SESSION_KEY)
+    if not token or not secrets.compare_digest(token, request.form.get('csrf_token', '')):
+        abort(400)
 
 def verify_admin(account, password):
     conn = get_db()
@@ -45,6 +68,7 @@ button:hover{background:#1557b0}
 <div class="card">
 <h2>PMail 管理登录</h2>
 <form method="post">
+<input type="hidden" name="csrf_token" value="{{csrf_token()}}">
 <input name="account" placeholder="管理员账号" required>
 <input name="password" type="password" placeholder="密码" required>
 <button type="submit">登录</button>
@@ -93,6 +117,7 @@ tr:hover{background:#f8f9fa}
 <div class="card">
 <h3>批量创建账号</h3>
 <form method="post" action="/admin/create">
+<input type="hidden" name="csrf_token" value="{{csrf_token()}}">
 <div class="flex">
 <input name="prefix" placeholder="账号前缀（如: user）" required>
 <input name="count" type="number" placeholder="数量" min="1" max="100" value="1" style="max-width:100px">
@@ -223,6 +248,7 @@ def root():
 def login():
     error = ''
     if request.method == 'POST':
+        validate_csrf()
         if verify_admin(request.form['account'], request.form['password']):
             session['admin'] = request.form['account']
             return redirect(url_for('dashboard'))
@@ -250,6 +276,7 @@ def dashboard():
 @app.route('/admin/create', methods=['POST'])
 @login_required
 def create_account():
+    validate_csrf()
     prefix = request.form['prefix'].strip()
     count = min(int(request.form['count']), 100)
     password = request.form['password'].strip()
